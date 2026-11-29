@@ -2,7 +2,7 @@
 
 FastRD 的 GitHub Actions 可复用发布流程。项目仓库执行测试、构建和上传；FastDeploy 校验产物，通过 SSH 上传、原子切换版本并重启 systemd。失败时恢复之前的版本和运行配置，再检查恢复结果。
 
-已适配本地 FastRD 下的9 个服务器应用仓库。每个项目的 `tag-ci.yml` 负责验证和打包，只有推送 `v*` **标签**才部署；`main` 普通提交、PR、手动验证均不部署。`rollback.yml` 从 `main` 手动恢复指定的当前版本。适配提交本身不会重启线上业务。
+已适配本地 FastRD 下的 10 个服务器应用仓库。每个项目的 `tag-ci.yml` 负责验证和打包，只有推送 `v*` **标签**才部署；`main` 普通提交、PR、手动验证均不部署。`rollback.yml` 从 `main` 手动恢复指定的当前版本。适配提交本身不会重启线上业务。
 
 | 项目 | 运行时 / 服务 | 就绪检查 | 持久化目录 |
 | --- | --- | --- | --- |
@@ -163,7 +163,7 @@ actionlint -ignore 'property "workflow_(repository|sha)" is not defined'
 
 测试使用临时目录、模拟 systemd，覆盖配置保真、敏感输入不回显、恶意包、幂等、旧 run 拒绝、重启/健康检查失败恢复、事务恢复、手动回滚、旧轮询接管、启动器环境、多服务失败恢复、首次创建清理以及 Nginx 两入口回滚。不会连接生产或修改真实 systemd。actionlint 1.7.12 尚未识别 GitHub 已支持的 `job.workflow_*` 字段，仅忽略这两项字段错误，其他检查保留。
 
-FastFigure 的生产进程使用 `/home/dev/.local/share/fastdeploy/runtime/bun-1.4.0/bun`。该固定版本运行时由运维预装；部署前验证 Bun 版本及 `node:sqlite`，CI 使用同版 Bun 验证构建产物、素材库 SQLite 和接口访问边界。Node 仅用于构建工具。
+FastFigure 的生产进程使用 Go 二进制，数据存入 PostgreSQL；图形生成和浏览器缓存按用户与项目隔离。生产产物只包含 `bin` 与 `dist`，不再依赖 Bun 或 SQLite。Node 仅用于前端构建工具。
 
 独立入口：
 

@@ -14,6 +14,11 @@ import zipfile
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 
 
+def archive_limit(expected):
+    # PPT ships reviewed font/resource packages for the Bun render worker.
+    return 2 * 1024**3 if expected.get("repository") == "FastR-D/FastPPT" else MAX_ARCHIVE_BYTES
+
+
 class ArtifactFailure(RuntimeError):
     pass
 
@@ -23,7 +28,7 @@ def unpack(archive, destination, expected):
         files = package.infolist()
         if len(files) != 2 or {file.filename for file in files} != {"release.tar.gz", "manifest.json"}:
             raise ArtifactFailure("invalid_archive")
-        if package.getinfo("manifest.json").file_size > 65536 or package.getinfo("release.tar.gz").file_size > MAX_ARCHIVE_BYTES:
+        if package.getinfo("manifest.json").file_size > 65536 or package.getinfo("release.tar.gz").file_size > archive_limit(expected):
             raise ArtifactFailure("invalid_archive")
         manifest = json.loads(package.read("manifest.json"))
         if any(manifest.get(key) != expected[key] for key in ("repository", "sha", "archive_sha256")):
@@ -56,7 +61,7 @@ def main():
             with urllib.request.urlopen(url, timeout=30) as response:
                 while chunk := response.read(1024 * 1024):
                     total += len(chunk)
-                    if total > MAX_ARCHIVE_BYTES:
+                    if total > archive_limit(expected):
                         raise ArtifactFailure("invalid_archive")
                     archive.write(chunk)
         except (TimeoutError, socket.timeout):

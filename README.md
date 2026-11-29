@@ -2,7 +2,7 @@
 
 FastRD 的 GitHub Actions 可复用发布流程。项目仓库执行测试、构建和上传；FastDeploy 校验产物，通过 SSH 上传、原子切换版本并重启 systemd。失败时恢复之前的版本和运行配置，再检查恢复结果。
 
-已适配本地 FastRD 下的9 个服务器应用仓库。每个项目的 `tag-ci.yml` 负责验证和打包，只有推送 `v*` **标签**才部署；`main` 普通提交、PR、手动验证均不部署。`rollback.yml` 从 `main` 手动恢复指定的当前版本。适配提交本身不会重启线上业务。
+已适配本地 FastRD 下的 12 个服务器应用仓库。每个项目的 `tag-ci.yml` 负责验证和打包，只有推送 `v*` **标签**才部署；`main` 普通提交、PR、手动验证均不部署。`rollback.yml` 从 `main` 手动恢复指定的当前版本。适配提交本身不会重启线上业务。
 
 | 项目 | 运行时 / 服务 | 就绪检查 | 持久化目录 |
 | --- | --- | --- | --- |
@@ -14,7 +14,8 @@ FastRD 的 GitHub Actions 可复用发布流程。项目仓库执行测试、构
 | FastWrite | Bun 1.4.0 / fastdeploy-fastwrite | 3003 /api/health | /home/dev/fastwrite-shared/data |
 | FastInsight | Python 3.12 / fastinsight-feishu | 进程连续 10 秒存活，不发送验证消息 | /home/dev/fastinsight，含原 roster 和待确认任务 |
 | FastLabs | Python 3.12 / fastdeploy-fastlabs | 8789 /api/health | /home/dev/fastlabs-shared/data |
-| FastFigure | Bun 1.4.0 / fastdeploy-fastfigure | 5178 /api/health | /home/dev/fastfigure-shared/components |
+| FastFigure | Go / fastdeploy-fastfigure | 5178 /api/health | PostgreSQL |
+| FastPPT | Go + sandboxed Bun / fastdeploy-fastppt | 4318 /api/health | /home/dev/fastppt-shared/data + PostgreSQL |
 
 服务仅监听 loopback。现有泛域名 DNS/TLS 配合 FastResearch 的固定 Host 路由提供独立预览入口，无需开放应用端口。FastLabs/FastFigure 的本机 Agent 接口由管理员 Basic 登录和 Origin 检查保护；FastInsight 的进程检查不发送飞书验证消息。
 
@@ -162,7 +163,7 @@ actionlint -ignore 'property "workflow_(repository|sha)" is not defined'
 
 测试使用临时目录、模拟 systemd，覆盖配置保真、敏感输入不回显、恶意包、幂等、旧 run 拒绝、重启/健康检查失败恢复、事务恢复、手动回滚、旧轮询接管、启动器环境、多服务失败恢复、首次创建清理以及 Nginx 两入口回滚。不会连接生产或修改真实 systemd。actionlint 1.7.12 尚未识别 GitHub 已支持的 `job.workflow_*` 字段，仅忽略这两项字段错误，其他检查保留。
 
-FastFigure 的生产进程使用 `/home/dev/.local/share/fastdeploy/runtime/bun-1.4.0/bun`。该固定版本运行时由运维预装；部署前验证 Bun 版本及 `node:sqlite`，CI 使用同版 Bun 验证构建产物、素材库 SQLite 和接口访问边界。Node 仅用于构建工具。
+FastFigure 的生产进程使用 Go 二进制，数据存入 PostgreSQL；图形生成和浏览器缓存按用户与项目隔离。生产产物只包含 `bin` 与 `dist`，不再依赖 Bun 或 SQLite。Node 仅用于前端构建工具。
 
 独立入口：
 
@@ -203,3 +204,23 @@ python3 scripts/provision_fetch_relay.py --allowlist config/fastnews-fetch-allow
 FastNews 的 GitHub `production` Environment 保存 `FASTNEWS_RELAY_SSH_HOST`、`FASTNEWS_RELAY_SSH_PORT`、`FASTNEWS_RELAY_SSH_USER`、`FASTNEWS_RELAY_SSH_KNOWN_HOSTS`、`FASTNEWS_RELAY_SSH_PRIVATE_KEY`。这些 Secrets 用于灾难恢复，不打入发布包、不下发给浏览器；正常 HTTPS 发布使用服务器已经配置的凭据。轮换应另行生成新密钥，先验证新授权，再更新 Secrets 并撤销旧公钥；本脚本日常执行不会隐式轮换。
 
 FastNews 信源配置的 `transport` 可为 `direct`、`relay`、`auto`。只有单个选定信源走跳板机，不设置系统全局代理；`auto` 不对 401/403/429 进行换出口重试。信源目录纳入采集时由管理员选择直连或新加坡，选择持久化并用于后续定时采集。allowlist 覆盖当前已核验订阅端点及 arXiv 官方查询 API，默认线路不因此改变。添加采集端点时先更新 allowlist 并实测，再启用信源。仍受访问限制或需要第三方账号的来源保留待接入。
+
+## Go 产品与渲染依赖
+
+FastPPT、FastFigure 使用独立 PostgreSQL 数据库（`provision_postgres.py` 支持两者），CAS 客户端与 SESSION_KEY 通过私密运行配置注入。FastFigure 只打包 bin/dist。FastPPT 增加 Bun 渲染依赖、主题、已构建 render-worker；服务器需预装固定版本 Bun 1.4.5、Bubblewrap 及字体。默认导出使用用户浏览器捕获；仅可选无人值守捕获模式需要 Chromium。PPT profile 允许 8 GiB 解包容量，其他应用保留 2 GiB。
+
+PPT 打包保留 pnpm 版本图：归档本身仍禁止符号链接，依赖关系保存在 runtime-links.json；解包完成后，仅为显式启用此功能的 profile 重建指向本发布目录内现有实体文件/目录的 node_modules 相对链接。路径逃逸、私密配置、缺失目标、链式链接与覆盖均拒绝。
+
+先将更新的服务 profile 安装到部署主机，再发布产品标签。产品 CI 的 FastDeploy 固定提交必须包含新 Go profiles；旧 Bun Figure profile 不可用于新构建。
+
+## 云端 Harness 与 AgentHost
+
+`fastharness` 和 `agenthost` 使用独立云端主机上的 dev 用户服务。Runtime 仅监听 4781，AgentHost 仅监听 8080，由 HTTPS 网关公开 AgentHost。两个服务部署在固定提交的 FastDeploy profile 下，标签部署只使用同一次 CI 的产物，不在生产重编译。
+
+Harness 发布包包括 Bun 运行文件及 CI 构建、通过隔离测试的 Docker 镜像；激活前导入该镜像，运行配置使用其不可变 image ID。云端总并发固定为 1，持久数据目录应挂载在独立限容文件系统上。预装 Bun 1.4.5、Docker，并为 dev 启用 user systemd；管理 token 和 profile 密钥使用私密配置，不进入产物和日志。
+
+云端域名使用 `config/nginx/agenthost.conf`：仅接管 `agenthost.fastrd.io`，保留其他产品的默认反向代理。先确认 `127.0.0.1:8080/healthz` 正常，再安装配置、执行 `nginx -t` 并 reload。AgentHost 的健康响应是纯文本，profile 使用 `#http200`；Runtime 的健康检查返回 JSON，并验证固定 Docker 镜像可用。首次镜像导入允许较长就绪窗口，失败仍自动回滚。
+
+生产前置条件：dev 用户及 user systemd linger、Docker 访问权限、Bun 1.4.5；`.local` 与 `.local/state/fastdeploy` 必须归 dev 所有。Runtime 共享目录放在有容量上限的独立文件系统中；当前首发配置总并发为 1。初始 profile 文件为 `/home/dev/fastharness-shared/profiles.json`，只用于创建缺失配置，后续在 AgentHost 管理台修改；不要用重启覆盖已有版本。模型凭据只在管理台填写，不写入仓库或产物。
+
+AgentHost 首发管理员令牌保存于服务器 `/home/dev/agenthost-shared/admin-token`（dev 所有、0600），通过运维 SSH 读取后登录管理台。该令牌不能作为产品用户执行任务；产品仍要求各用户的 FastCAS access token。旧 `labs.fastrd.io` 服务不属于此次云端网关切换范围。

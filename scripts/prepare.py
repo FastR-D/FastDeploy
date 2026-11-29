@@ -7,7 +7,7 @@ import re
 import shutil
 
 from configuration import merge_env
-from remote import sha256_file
+from remote import public_catalog, sha256_file
 
 
 def main():
@@ -26,6 +26,7 @@ def main():
     bundle.mkdir(mode=0o700)
     for name in ["remote.py", "launch.py", "publication.py"]:
         shutil.copyfile(source / "scripts" / name, bundle / name)
+    (bundle / "catalog.json").write_text(json.dumps(public_catalog(profiles)))
     if operation == "rollback":
         expected = os.environ["EXPECTED_RELEASE"]
         if not re.fullmatch(r"v[0-9][A-Za-z0-9._-]{0,99}-[0-9a-f]{12}-[0-9]+", expected):

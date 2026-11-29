@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Transactional user-systemd release activation. Standard library only."""
 import base64
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.request
 
@@ -30,19 +32,34 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def atomic_write(path, data):
+def atomic_write(path, data, mode=0o600):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temporary = path.with_name(path.name + ".tmp")
-    with temporary.open("wb") as stream:
-        os.fchmod(stream.fileno(), 0o600)
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temporary, path)
+    fd, name = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
-def write_json(path, value):
-    atomic_write(path, json.dumps(value, ensure_ascii=False).encode())
+def write_json(path, value, mode=0o600):
+    atomic_write(path, json.dumps(value, ensure_ascii=False).encode(), mode)
+
+
+def utc_timestamp():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def public_catalog(profiles):
+    # Explicit allowlist: never serialize environment or service configuration.
+    return [{"app": app, **{key: profile.get(key) for key in
+             ("legacy_app", "repository", "health_url", "unit")}}
+            for app, profile in profiles.items()]
 
 
 def switch_link(path, target):
@@ -187,6 +204,8 @@ class Deployment:
         self.root = self.home / "ci-releases" / legacy
         self.releases = self.root / "fastdeploy-releases"
         self.current = self.root / "current"
+        self.history = self.root.parent / "fastdeploy-history.jsonl"
+        self.catalog = self.root.parent / "fastdeploy-catalog.json"
         self.active = self.root / "fastdeploy-active.json"
         self.transaction = self.root / "fastdeploy-transaction.json"
         self.dropin = self.home / ".config/systemd/user" / (self.profile["unit"] + ".d") / "zzzz-fastdeploy.conf"
@@ -194,6 +213,38 @@ class Deployment:
         self.check_health = check_health
         self.watermark = self.root / "fastdeploy-run-watermark"
         self.services = self.profile.get("services")
+
+    def write_catalog(self):
+        # prepare.py ships only public fields beside this standalone script.
+        bundled = Path(__file__).resolve().parent / "catalog.json"
+        if bundled.exists():
+            entries = json.loads(bundled.read_text())
+            profiles = {entry["app"]: entry for entry in entries}
+        else:
+            profiles = json.loads((Path(__file__).resolve().parent.parent / "config/apps.json").read_text())
+        write_json(self.catalog, public_catalog(profiles), mode=0o644)
+
+    def app_metadata(self):
+        return {"app": self.app, "legacy_app": self.profile["legacy_app"],
+                "repository": self.profile["repository"]}
+
+    def record_history(self, operation, status, release, previous_release, started, error=""):
+        release = release or {}
+        record = {"timestamp": utc_timestamp(), **self.app_metadata(),
+                  "operation": operation, "status": status,
+                  **{key: release.get(key, "") for key in ("release", "tag", "sha")},
+                  "run_id": self.request["run_id"], "previous_release": previous_release or "",
+                  "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+                  "error": error}
+        self.history.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # A host-wide lock on the append-only file serializes different app writers.
+        fd = os.open(self.history, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "ab") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            os.fchmod(stream.fileno(), 0o644)
+            stream.write((json.dumps(record, ensure_ascii=False) + "\n").encode())
+            stream.flush()
+            os.fsync(stream.fileno())
 
     def ready(self, verify_services=True):
         if self.profile.get("health_url"):
@@ -399,6 +450,8 @@ class Deployment:
         return environment
 
     def deploy(self, bundle):
+        started = time.monotonic()
+        self.write_catalog()
         request = self.request
         if self.watermark.exists() and request["run_id"] < int(self.watermark.read_text()):
             raise DeployError("workflow predates the last deployment or rollback")
@@ -418,17 +471,19 @@ class Deployment:
         identity = {key: request[key] for key in ["tag", "sha", "run_id", "archive_sha256"]}
         config_digest = hashlib.sha256(json.dumps(environment, sort_keys=True).encode()).hexdigest()
         identity["config_sha256"] = config_digest
+        name = f"{request['tag']}-{request['sha'][:12]}-{request['run_id']}"
+        identity["release"] = name
         active = previous["active"]
         if active:
             if request["run_id"] < active["run_id"]:
                 raise DeployError("older workflow run cannot replace a newer deployment")
+            # Only the six identity fields participate; timestamps and app metadata do not.
             if all(active.get(key) == value for key, value in identity.items()):
                 self.ready()
                 print("Release already active and healthy")
                 return
             if request["run_id"] == active["run_id"]:
                 raise DeployError("same run ID has different release content; start a new run")
-        name = f"{request['tag']}-{request['sha'][:12]}-{request['run_id']}"
         if not re.fullmatch(r"v[0-9][A-Za-z0-9._-]{0,99}-[0-9a-f]{12}-[0-9]+", name):
             raise ValueError("invalid release identity")
         self.releases.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -461,8 +516,8 @@ class Deployment:
             } for service in self.services}
         write_json(settings / "runtime.json", runtime)
         write_json(settings / "previous.json", previous)
-        identity["release"] = name
-        write_json(settings / "release.json", identity)
+        metadata = {**identity, **self.app_metadata(), "deployed_at": utc_timestamp()}
+        write_json(settings / "release.json", metadata)
         dropin = ("[Service]\nEnvironment=\nEnvironmentFile=\nPassEnvironment=\n"
                   f"WorkingDirectory={self.current}\nExecStart=\n"
                   f"ExecStart=/usr/bin/python3 {self.current}/.fastdeploy/launch.py\n")
@@ -483,17 +538,39 @@ class Deployment:
             if self.profile.get("public_static"):
                 from publication import publish
                 publish(self.profile["public_static"], destination, name)
-            write_json(self.active, identity)
+            write_json(self.active, metadata)
             atomic_write(self.watermark, str(request["run_id"]).encode())
             self.transaction.unlink()
         except BaseException:
             self.restore(previous)
             self.transaction.unlink()
+            self.record_history("deploy", "rolled_back", metadata,
+                                (previous["active"] or {}).get("release", previous["current"]),
+                                started, "Activation failed; previous service and configuration restored")
             print("Activation failed; previous service and configuration restored")
             raise
+        self.record_history("deploy", "succeeded", metadata,
+                            (previous["active"] or {}).get("release", previous["current"]), started)
         print(f"Deployed {self.app} {name}")
 
     def rollback(self, expected):
+        started = time.monotonic()
+        active = {}
+        try:
+            self.write_catalog()
+            if self.active.exists():
+                active = json.loads(self.active.read_text())
+            self._rollback(expected)
+        except BaseException:
+            self.record_history("rollback", "failed", active, active.get("release"),
+                                started, "Rollback did not complete")
+            raise
+        restored = json.loads(self.active.read_text()) if self.active.exists() else {}
+        if not restored and self.current.is_symlink():
+            restored = {"release": Path(os.readlink(self.current)).name}
+        self.record_history("rollback", "succeeded", restored, active.get("release"), started)
+
+    def _rollback(self, expected):
         if not self.active.exists():
             raise DeployError("no FastDeploy release is active")
         active = json.loads(self.active.read_text())

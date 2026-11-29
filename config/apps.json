@@ -35,7 +35,10 @@
       "dist"
     ],
     "release_env": {
-      "FASTRESEARCH_STATIC_DIR": "{release}/dist"
+      "FASTRESEARCH_STATIC_DIR": "{release}/dist",
+      "FASTRESEARCH_FASTDEPLOY_ROOT": "/home/dev/ci-releases",
+      "FASTRESEARCH_FASTDEPLOY_HISTORY": "/home/dev/ci-releases/fastdeploy-history.jsonl",
+      "FASTRESEARCH_FASTDEPLOY_APPS_FILE": "/home/dev/ci-releases/fastdeploy-catalog.json"
     },
     "services": [
       {

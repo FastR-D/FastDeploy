@@ -1,4 +1,5 @@
 import copy
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 import hashlib
 import io
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -35,6 +37,17 @@ def archive_at(path, entries):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_fastresearch_status_paths_use_release_env(self):
+        profile = json.loads((ROOT / "config/apps.json").read_text())["fastresearch"]
+        expected = {
+            "FASTRESEARCH_STATIC_DIR": "{release}/dist",
+            "FASTRESEARCH_FASTDEPLOY_ROOT": "/home/dev/ci-releases",
+            "FASTRESEARCH_FASTDEPLOY_HISTORY": "/home/dev/ci-releases/fastdeploy-history.jsonl",
+            "FASTRESEARCH_FASTDEPLOY_APPS_FILE": "/home/dev/ci-releases/fastdeploy-catalog.json",
+        }
+        self.assertEqual(profile["release_env"], expected)
+        self.assertTrue(set(expected).isdisjoint(profile["fixed_env"]))
+
     def test_secret_values_are_literal(self):
         secret = 'quote" slash\\ dollar$(touch /tmp/no)\nsecond line # hash'
         self.assertEqual(merge_env("HOST=127.0.0.1\nEMPTY=\n", json.dumps({"PASSWORD": secret})),
@@ -89,6 +102,12 @@ class ConfigurationTests(unittest.TestCase):
             request = root / "bundle/request.json"
             self.assertEqual(request.stat().st_mode & 0o777, 0o600)
             self.assertEqual(json.loads(request.read_text())["env"]["FASTRESEARCH_FASTCAS_CLIENT_SECRET"], password)
+            catalog = json.loads((root / "bundle/catalog.json").read_text())
+            profiles = json.loads((ROOT / "config/apps.json").read_text())
+            self.assertEqual({entry["app"] for entry in catalog}, set(profiles))
+            for entry in catalog:
+                self.assertEqual(set(entry), {"app", "legacy_app", "repository", "health_url", "unit"})
+            self.assertNotIn(password, json.dumps(catalog))
             self.assertNotIn(password, result.stdout + result.stderr)
             environment["BUNDLE_DIR"] = str(root / "invalid")
             manifest["sha"] = "b" * 40
@@ -227,6 +246,108 @@ class TransactionTests(unittest.TestCase):
         self.dep.deploy(self.bundle)
         self.assertEqual(self.controller.restarts, 1)
         self.assertFalse(self.dep.transaction.exists())
+
+    def history(self):
+        path = self.home / "ci-releases/fastdeploy-history.jsonl"
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            self.assertEqual(set(record), {"timestamp", "app", "legacy_app", "repository",
+                "operation", "status", "release", "previous_release", "tag", "sha", "run_id",
+                "duration_ms", "error"})
+            self.assertEqual(record["app"], "fastresearch")
+            self.assertEqual(record["legacy_app"], "research")
+            self.assertEqual(record["repository"], "FastR-D/FastResearch")
+            self.assertRegex(record["timestamp"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+            self.assertIsInstance(record["duration_ms"], int)
+            self.assertGreaterEqual(record["duration_ms"], 0)
+            self.assertNotIn(self.request["env"]["PASSWORD"], json.dumps(record))
+        return records
+
+    def test_history_metadata_and_catalog_are_public_and_idempotent(self):
+        with patch("remote.utc_timestamp", return_value="2026-11-29T08:30:00Z"):
+            self.dep.deploy(self.bundle)
+        active = json.loads(self.dep.active.read_text())
+        for key, value in {"app": "fastresearch", "legacy_app": "research",
+                           "repository": "FastR-D/FastResearch",
+                           "deployed_at": "2026-11-29T08:30:00Z"}.items():
+            self.assertEqual(active[key], value)
+        self.assertEqual(json.loads((self.dep.current / ".fastdeploy/release.json").read_text()), active)
+        first_bytes = self.dep.history.read_bytes()
+        with patch("remote.utc_timestamp", return_value="2026-11-30T08:30:00Z"):
+            self.dep.deploy(self.bundle)
+        self.assertEqual(json.loads(self.dep.active.read_text()), active)
+        self.assertEqual(self.dep.history.read_bytes(), first_bytes)
+        self.assertEqual(self.controller.restarts, 1)
+        record, = self.history()
+        self.assertEqual((record["operation"], record["status"], record["error"]), ("deploy", "succeeded", ""))
+        for key in ("release", "tag", "sha", "run_id"):
+            self.assertEqual(record[key], active[key])
+        catalog_path = self.home / "ci-releases/fastdeploy-catalog.json"
+        self.assertEqual(catalog_path.stat().st_mode & 0o777, 0o644)
+        catalog = json.loads(catalog_path.read_text())
+        profiles = json.loads((ROOT / "config/apps.json").read_text())
+        self.assertEqual({entry["app"] for entry in catalog}, set(profiles))
+        for entry in catalog:
+            self.assertEqual(set(entry), {"app", "legacy_app", "repository", "health_url", "unit"})
+            self.assertEqual(entry, {"app": entry["app"], **{key: profiles[entry["app"]].get(key)
+                for key in ("legacy_app", "repository", "health_url", "unit")}})
+        self.assertNotIn(self.request["env"]["PASSWORD"], catalog_path.read_text())
+
+    def test_failed_deploy_appends_sanitized_history(self):
+        self.dep.deploy(self.bundle)
+        first = self.history()[0]
+        request = copy.deepcopy(self.request)
+        request["run_id"] += 1
+        calls = []
+        def checker(url):
+            calls.append(url)
+            if len(calls) == 1:
+                raise RuntimeError(request["env"]["PASSWORD"])
+        with self.assertRaises(RuntimeError):
+            self.deployment(request, checker).deploy(self.bundle)
+        records = self.history()
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[0], first)
+        failed = records[1]
+        self.assertEqual((failed["operation"], failed["status"]), ("deploy", "rolled_back"))
+        self.assertEqual(failed["previous_release"], first["release"])
+        self.assertEqual(failed["run_id"], 101)
+        self.assertTrue(failed["error"])
+        self.assertNotIn(request["env"]["PASSWORD"], failed["error"])
+        self.assertEqual(json.loads(self.dep.active.read_text())["release"], first["release"])
+
+    def test_rollback_history_includes_target_version_and_failure(self):
+        self.dep.deploy(self.bundle)
+        first = self.history()[0]
+        request = copy.deepcopy(self.request)
+        request.update(run_id=101, tag="v2.0.0", sha="b" * 40)
+        self.deployment(request).deploy(self.bundle)
+        second = self.history()[1]
+        rollback = self.deployment({"app": "fastresearch", "profile": request["profile"], "run_id": 102})
+        with self.assertRaises(RuntimeError):
+            rollback.rollback("unexpected")
+        self.assertEqual(self.history()[-1]["status"], "failed")
+        self.controller.fail = True
+        with self.assertRaises(RuntimeError):
+            rollback.rollback(second["release"])
+        self.assertEqual(self.history()[-1]["status"], "failed")
+        rollback.rollback(second["release"])
+        record = self.history()[-1]
+        self.assertEqual((record["operation"], record["status"], record["error"]), ("rollback", "succeeded", ""))
+        self.assertEqual(record["previous_release"], second["release"])
+        self.assertEqual(record["run_id"], 102)
+        for key in ("release", "tag", "sha"):
+            self.assertEqual(record[key], first[key])
+
+    def test_concurrent_history_appends_are_complete(self):
+        def append(index):
+            self.deployment().record_history("deploy", "succeeded", {"release": str(index)}, "", time.monotonic())
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            list(executor.map(append, range(40)))
+        records = self.history()
+        self.assertEqual({record["release"] for record in records}, {str(i) for i in range(40)})
+        self.assertEqual(len(records), 40)
 
     def test_health_failure_restores_original_link_and_dropin(self):
         calls = []

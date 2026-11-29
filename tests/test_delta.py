@@ -162,6 +162,25 @@ class DeltaTests(unittest.TestCase):
         (current / "dist/file").symlink_to(outside)
         self.assertEqual(self.negotiate(manifest)["reused"], 0)
 
+    def test_legacy_seed_reuses_pnpm_store_without_reading_private_or_linked_directories(self):
+        current = self.home / "ci-releases/ppt/current"
+        dependency = current / "node_modules/.pnpm/pkg@1/node_modules/pkg/index.js"
+        dependency.parent.mkdir(parents=True)
+        dependency.write_bytes(b"unchanged dependency")
+        dependency.chmod(0o644)
+        private = current / ".fastdeploy/runtime.json"
+        private.parent.mkdir()
+        private.write_bytes(b"private runtime")
+        outside = self.home / "outside"
+        outside.mkdir()
+        (outside / "index.js").write_bytes(b"linked dependency")
+        (dependency.parent.parent / "linked").symlink_to(outside, target_is_directory=True)
+        hashes = [hashlib.sha256(value).hexdigest() for value in
+                  (b"unchanged dependency", b"private runtime", b"linked dependency")]
+        result = delta.missing({"legacy_app": "ppt", "hashes": hashes}, self.home)
+        self.assertEqual(result, {"missing": sorted(hashes[1:]), "reused": 1})
+        self.assertEqual(dependency.stat().st_ino, delta.blob_path(self.blobs, hashes[0]).stat().st_ino)
+
     def test_cli_validates_hashes_and_never_echoes_untrusted_input(self):
         for value in ("a" * 64, "A" * 64, "../private-secret", "f" * 63):
             result = subprocess.run([sys.executable, str(ROOT / "scripts/delta.py"), "missing"],

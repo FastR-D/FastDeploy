@@ -272,7 +272,9 @@ def seed_current(current, blob_root, wanted):
     else:
         def scan():
             for parent, directories, files in os.walk(root, followlinks=False):
-                directories[:] = [name for name in directories if not name.startswith(".")
+                # pnpm's physical dependency files live in this hidden directory.
+                # Keep skipping private metadata and all directory symlinks.
+                directories[:] = [name for name in directories if (not name.startswith(".") or name == ".pnpm")
                                   and not (Path(parent) / name).is_symlink()]
                 for name in files:
                     yield str((Path(parent) / name).relative_to(root)), None

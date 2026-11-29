@@ -122,6 +122,8 @@ class GroupTests(unittest.TestCase):
         self.assertNotIn('fastui', profiles)
         for app, profile in profiles.items():
             self.assertEqual(profile['repository'].split('/')[1].lower(), app)
+            self.assertTrue(profile['runtime_check'], app)
+            self.assertTrue(Path(profile['runtime_check'][0]).is_absolute(), app)
             self.assertTrue(all(not path.startswith('/') and '..' not in Path(path).parts for path in profile['required_files']))
             if app != 'fastresearch':
                 self.assertTrue(profile['services'])

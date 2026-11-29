@@ -670,7 +670,7 @@
         ]
       }
     ],
-    "health_url": "http://127.0.0.1:8080/healthz",
+    "health_url": "http://127.0.0.1:8080/healthz#http200",
     "artifact_roots": [
       "bin",
       "tasks"

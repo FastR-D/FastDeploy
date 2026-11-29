@@ -701,6 +701,9 @@
     "create_paths": [
       "/home/dev/agenthost-shared/data",
       "/home/dev/agenthost-shared/workspace"
+    ],
+    "runtime_check": [
+      "/usr/bin/true"
     ]
   }
 }

@@ -207,7 +207,7 @@ FastNews 信源配置的 `transport` 可为 `direct`、`relay`、`auto`。只有
 
 ## Go 产品与渲染依赖
 
-FastPPT、FastFigure 使用独立 PostgreSQL 数据库（`provision_postgres.py` 支持两者），CAS 客户端与 SESSION_KEY 通过私密运行配置注入。FastFigure 只打包 bin/dist。FastPPT 增加 Bun 渲染依赖、主题、已构建 render-worker；服务器需安装 Bun 1.4.0、Bubblewrap、Chromium 及字体。PPT profile 允许 8 GiB 解包容量，其他应用保留 2 GiB。
+FastPPT、FastFigure 使用独立 PostgreSQL 数据库（`provision_postgres.py` 支持两者），CAS 客户端与 SESSION_KEY 通过私密运行配置注入。FastFigure 只打包 bin/dist。FastPPT 增加 Bun 渲染依赖、主题、已构建 render-worker；服务器需预装固定版本 Bun 1.4.5、Bubblewrap 及字体。默认导出使用用户浏览器捕获；仅可选无人值守捕获模式需要 Chromium。PPT profile 允许 8 GiB 解包容量，其他应用保留 2 GiB。
 
 PPT 打包保留 pnpm 版本图：归档本身仍禁止符号链接，依赖关系保存在 runtime-links.json；解包完成后，仅为显式启用此功能的 profile 重建指向本发布目录内现有实体文件/目录的 node_modules 相对链接。路径逃逸、私密配置、缺失目标、链式链接与覆盖均拒绝。
 

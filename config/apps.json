@@ -546,7 +546,7 @@
     "fixed_env": {
       "FASTPPT_LISTEN": "127.0.0.1:4318",
       "FASTPPT_DATA_DIR": "/home/dev/fastppt-shared/data",
-      "FASTPPT_BUN": "/home/dev/.local/share/fastdeploy/runtime/bun-1.4.0/bun",
+      "FASTPPT_BUN": "/home/dev/.local/share/fastdeploy/runtime/bun-1.4.5/bun",
       "PLAYWRIGHT_BROWSERS_PATH": "/home/dev/.cache/ms-playwright"
     },
     "shared_paths": [

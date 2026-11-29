@@ -12,6 +12,8 @@ import tempfile
 from remote import sha256_file
 
 INPUTS = {
+    'fastharness': ['dist/runtime.js', 'runner-image.tar'],
+    'agenthost': ['bin/agenthost', 'tasks'],
     'fastnews': ['bin/fastnews', 'web/dist'],
     'fastcas': ['bin/fastcas', 'web/dist'],
     'fasttask': ['bin/fasttask', 'web/dist', 'web/node_modules', 'sidecar/dist'],

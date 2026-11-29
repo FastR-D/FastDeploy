@@ -582,5 +582,125 @@
     "postgres_env": "FASTPPT_DATABASE_URL",
     "runtime_links": "runtime-links.json",
     "max_expanded_bytes": 8589934592
+  },
+  "fastharness": {
+    "repository": "FastR-D/FastHarness",
+    "legacy_app": "harness",
+    "unit": "fastharness.service",
+    "command": [
+      "/home/dev/.local/share/fastdeploy/runtime/bun-1.4.5/bun",
+      "--no-env-file",
+      "{release}/dist/runtime.js"
+    ],
+    "services": [
+      {
+        "unit": "fastharness.service",
+        "command": [
+          "/home/dev/.local/share/fastdeploy/runtime/bun-1.4.5/bun",
+          "--no-env-file",
+          "{release}/dist/runtime.js"
+        ],
+        "pre_start": [
+          [
+            "/usr/bin/docker",
+            "load",
+            "--input",
+            "{release}/runner-image.tar"
+          ]
+        ]
+      }
+    ],
+    "health_url": "http://127.0.0.1:4781/healthz",
+    "artifact_roots": [
+      "dist",
+      "runner-image.tar"
+    ],
+    "required_files": [
+      "dist/runtime.js",
+      "runner-image.tar"
+    ],
+    "required_env": [
+      "FASTHARNESS_MODE",
+      "FASTHARNESS_HOST",
+      "FASTHARNESS_PORT",
+      "FASTHARNESS_DATA",
+      "FASTHARNESS_MAX_CONCURRENT_RUNS",
+      "FASTCAS_ISSUER",
+      "FASTCAS_CLIENT_ID",
+      "FASTCAS_CLIENT_IDS",
+      "FASTHARNESS_PROFILES",
+      "FASTHARNESS_DOCKER_SOCKET",
+      "FASTHARNESS_TOKEN",
+      "FASTHARNESS_RUNNER_IMAGE"
+    ],
+    "fixed_env": {
+      "FASTHARNESS_MODE": "cloud",
+      "FASTHARNESS_HOST": "127.0.0.1",
+      "FASTHARNESS_PORT": "4781",
+      "FASTHARNESS_DATA": "/home/dev/fastharness-shared/data",
+      "FASTHARNESS_MAX_CONCURRENT_RUNS": "1",
+      "FASTCAS_ISSUER": "https://cas.fastrd.io",
+      "FASTCAS_CLIENT_ID": "fastharness",
+      "FASTCAS_CLIENT_IDS": "fastharness,fastppt,fastwrite,fastfigure",
+      "FASTHARNESS_PROFILES": "/home/dev/fastharness-shared/profiles.json",
+      "FASTHARNESS_DOCKER_SOCKET": "/var/run/docker.sock"
+    },
+    "shared_paths": [
+      "/home/dev/fastharness-shared/data"
+    ],
+    "runtime_check": [
+      "/home/dev/.local/share/fastdeploy/runtime/bun-1.4.5/bun",
+      "-e",
+      "if(Bun.version !== \"1.4.5\") process.exit(1)"
+    ]
+  },
+  "agenthost": {
+    "repository": "FastR-D/AgentHost",
+    "legacy_app": "agenthost",
+    "unit": "agenthost.service",
+    "command": [
+      "{release}/bin/agenthost"
+    ],
+    "services": [
+      {
+        "unit": "agenthost.service",
+        "command": [
+          "{release}/bin/agenthost"
+        ]
+      }
+    ],
+    "health_url": "http://127.0.0.1:8080/healthz",
+    "artifact_roots": [
+      "bin",
+      "tasks"
+    ],
+    "required_files": [
+      "bin/agenthost"
+    ],
+    "required_env": [
+      "AGENTHOST_ADDR",
+      "AGENTHOST_DATA",
+      "AGENTHOST_WORKSPACE",
+      "AGENTHOST_LOCAL_NODE",
+      "AGENTHOST_HARNESS_URL",
+      "AGENTHOST_TOKEN",
+      "AGENTHOST_NODE_TOKEN",
+      "AGENTHOST_HARNESS_TOKEN"
+    ],
+    "fixed_env": {
+      "AGENTHOST_ADDR": "127.0.0.1:8080",
+      "AGENTHOST_DATA": "/home/dev/agenthost-shared/data",
+      "AGENTHOST_WORKSPACE": "/home/dev/agenthost-shared/workspace",
+      "AGENTHOST_LOCAL_NODE": "off",
+      "AGENTHOST_HARNESS_URL": "http://127.0.0.1:4781"
+    },
+    "shared_paths": [
+      "/home/dev/agenthost-shared/data",
+      "/home/dev/agenthost-shared/workspace"
+    ],
+    "create_paths": [
+      "/home/dev/agenthost-shared/data",
+      "/home/dev/agenthost-shared/workspace"
+    ]
   }
 }

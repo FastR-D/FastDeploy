@@ -2,7 +2,7 @@
 
 FastRD 的 GitHub Actions 可复用发布流程。项目仓库执行测试、构建和上传；FastDeploy 校验产物，通过 SSH 上传、原子切换版本并重启 systemd。失败时恢复之前的版本和运行配置，再检查恢复结果。
 
-已适配本地 FastRD 下的 10 个服务器应用仓库。每个项目的 `tag-ci.yml` 负责验证和打包，只有推送 `v*` **标签**才部署；`main` 普通提交、PR、手动验证均不部署。`rollback.yml` 从 `main` 手动恢复指定的当前版本。适配提交本身不会重启线上业务。
+已适配本地 FastRD 下的 12 个服务器应用仓库。每个项目的 `tag-ci.yml` 负责验证和打包，只有推送 `v*` **标签**才部署；`main` 普通提交、PR、手动验证均不部署。`rollback.yml` 从 `main` 手动恢复指定的当前版本。适配提交本身不会重启线上业务。
 
 | 项目 | 运行时 / 服务 | 就绪检查 | 持久化目录 |
 | --- | --- | --- | --- |
@@ -212,3 +212,9 @@ FastPPT、FastFigure 使用独立 PostgreSQL 数据库（`provision_postgres.py`
 PPT 打包保留 pnpm 版本图：归档本身仍禁止符号链接，依赖关系保存在 runtime-links.json；解包完成后，仅为显式启用此功能的 profile 重建指向本发布目录内现有实体文件/目录的 node_modules 相对链接。路径逃逸、私密配置、缺失目标、链式链接与覆盖均拒绝。
 
 先将更新的服务 profile 安装到部署主机，再发布产品标签。产品 CI 的 FastDeploy 固定提交必须包含新 Go profiles；旧 Bun Figure profile 不可用于新构建。
+
+## 云端 Harness 与 AgentHost
+
+`fastharness` 和 `agenthost` 使用独立云端主机上的 dev 用户服务。Runtime 仅监听 4781，AgentHost 仅监听 8080，由 HTTPS 网关公开 AgentHost。两个服务部署在固定提交的 FastDeploy profile 下，标签部署只使用同一次 CI 的产物，不在生产重编译。
+
+Harness 发布包包括 Bun 运行文件及 CI 构建、通过隔离测试的 Docker 镜像；激活前导入该镜像，运行配置使用其不可变 image ID。云端总并发固定为 1，持久数据目录应挂载在独立限容文件系统上。预装 Bun 1.4.5、Docker，并为 dev 启用 user systemd；管理 token 和 profile 密钥使用私密配置，不进入产物和日志。

@@ -15,6 +15,10 @@ on:
       environment:
         default: production
         type: string
+      transport:
+        description: 'Transport mode: delta (default) or full'
+        default: delta
+        type: string
     secrets:
       SSH_HOST:
         required: true
@@ -66,6 +70,7 @@ jobs:
           BUNDLE_DIR: ${{ runner.temp }}/fastdeploy-bundle
           GITHUB_TOKEN: ${{ github.token }}
           ARTIFACT_NAME: ${{ inputs.artifact-name }}
+          FASTDEPLOY_TRANSPORT: ${{ inputs.transport }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_PORT: ${{ secrets.SSH_PORT }}
           SSH_USER: ${{ secrets.SSH_USER }}

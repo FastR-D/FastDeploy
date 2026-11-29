@@ -66,11 +66,15 @@ deploy:
 
 ## 产物传输与诊断
 
-部署 job 需要 `contents: read` 和 `actions: read`；复用工作流的调用方也必须在该 job 声明这两项权限。共享工作流按 `artifact-name` 查找当前 run 的产物，通过 GitHub API 获取短时下载地址。SSH 只上传配置和部署脚本，发布包由服务器通过 HTTPS 下载，避免整个包经 runner 的 SSH 长连接上传并在 600 秒后超时。
+默认使用内容寻址增量传输：SSH 先上传配置和部署脚本，再协商服务器缺少的 SHA-256 blob，仅上传变化的文件与 delta manifest。服务器在 `~/ci-releases/.blobs`（目录权限 `0700`）缓存内容，校验每个上传和复用文件的 SHA-256、大小及 manifest 的归档标识，在切换服务前完成组装。相同内容只上传一次；无变化时仅上传 manifest。首次使用可从当前版本校验并填充缓存。
+
+增量协商、上传或预组装失败会记录 `stage=delta event=fallback`，清除未完成的增量状态，再通过 HTTPS 下载完整 artifact；HTTPS 不可用时改为完整 SSH 上传。部署 job 需要 `contents: read` 和 `actions: read`；调用方也须声明这两项权限，以便按 `artifact-name` 获取当前 run 的短时下载地址。可通过复用工作流输入 `transport: full` 或本地环境变量 `FASTDEPLOY_TRANSPORT=full` 跳过增量传输。
 
 下载地址仅通过加密 stdin 传递，不写入命令行或日志；GitHub token 不发送到服务器。服务器校验 artifact 文件名单、仓库、提交 SHA 和压缩包校验值后，才进入原有激活与回滚流程。回滚不下载产物，仍只通过 SSH 发送小型控制包。
 
-日志分别记录 `artifact_url`、`package`、`ssh_probe`、`upload`、`download_artifact`、`activate` 和 `cleanup`，长步骤每 15 秒报告进度。错误仅输出固定分类和耗时，保留私密配置。下载或上传失败不会开始激活。
+日志记录 `delta_index`、`delta_negotiate`、`delta_upload`、`delta_assemble` 及原有的连接、激活和清理阶段；远程长步骤每 15 秒报告进度。增量指标包括文件数、复用/上传的唯一 blob 数、压缩后的 `uploaded_bytes` 和相对于完整 `release.tar.gz` 节省的 `saved_bytes`（最低为 0）。错误仅输出固定分类和数字，不回显路径、下载地址或 SSH 原始输出。所有传输方案均失败时不会开始激活；激活失败仍使用原有事务回滚。
+
+blob 使用统一 `0644` 权限；目标权限相同时硬链接，否则复制并保留原权限（包括 `0755` 可执行文件），避免 chmod 影响其他版本。复制的文件通过私有引用链接保留对应缓存；跨文件系统时使用独立副本。健康部署后尽力清理超过 7 天且链接数为 1 的 blob，保留当前与历史版本引用的内容。
 
 ## SSH 与项目密钥
 
@@ -109,7 +113,7 @@ GitHub Free 组织的私有仓库无法使用组织 Secrets；私有调用项目
 - `release.tar.gz`：按 `config/apps.json` 中各项目的 artifact_roots 白名单打包；通过固定 SHA 的 `scripts/package.py` 产生。FastResearch 保留现有打包步骤。
 - `manifest.json`：`repository`、准确的 `sha`、`archive_sha256`。示例可见 FastResearch 的打包步骤。
 
-构建和部署目标均为 Ubuntu 24.04 x86_64。FastNews 使用静态链接的 Go 二进制与 React dist，发布包不包含 Python 服务或 vendor。Python 应用的依赖在 CI 安装到产物 `vendor/`，与线上 Python 次版本一致；Node 依赖或 Bun server bundle 也在 CI 准备，不在服务器安装依赖。FastTask 同时构建 sidecar 并携带 libfx 的生产依赖。FastCAS 在启动同一版本服务前执行其受锁保护、事务化的 migrate 命令；数据库备份独立保留，代码回滚不会逆向恢复数据库。打包时解引用链接与硬链接；服务端拒绝符号链接、硬链接、设备文件、重复路径、越界路径、`.env*`、`.git`、`.ssh` 和 `.fastdeploy`。解包后总大小上限 2 GiB。部署前后两次验证归属、SHA 和校验值，不在服务器重新 npm install/build。系统运行时版本、共享数据目录和必需应用文件均在切换前检查。
+构建和部署目标均为 Ubuntu 24.04 x86_64。FastNews 使用静态链接的 Go 二进制与 React dist，发布包不包含 Python 服务或 vendor。Python 应用的依赖在 CI 安装到产物 `vendor/`，与线上 Python 次版本一致；Node 依赖或 Bun server bundle 也在 CI 准备，不在服务器安装依赖。FastTask 同时构建 sidecar 并携带 libfx 的生产依赖。FastCAS 在启动同一版本服务前执行其受锁保护、事务化的 migrate 命令；数据库备份独立保留，代码回滚不会逆向恢复数据库。打包时解引用链接与硬链接；完整 tar 解包继续拒绝所有链接，增量 manifest 只允许不越界、不循环且不穿过写入路径的符号链接。两种方式均拒绝归档硬链接、设备/FIFO 文件、重复路径、越界路径、`.env*`、`.git`、`.ssh` 和 `.fastdeploy`，并保留项目文件白名单和展开大小限制（默认 2 GiB，项目可配置）。部署前后验证归属、SHA 和校验值，不在服务器重新 npm install/build。系统运行时版本、共享数据目录和必需应用文件均在切换前检查。
 
 ## 首次上线顺序
 

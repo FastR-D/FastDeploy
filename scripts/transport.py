@@ -53,13 +53,14 @@ def failure_kind(output):
     return next((kind for text, kind in patterns.items() if text in lowered), "command_failed")
 
 
-def run_stage(stage, command, *, timeout, stdin=None):
+def run_stage(stage, command, *, timeout, stdin=None, capture_output=False):
     started = time.monotonic()
     report(stage, "start", timeout_seconds=timeout)
     # Keep arbitrary SSH/application output private, bounded when reading, and ephemeral.
-    with tempfile.TemporaryFile() as output:
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as response:
         try:
-            process = subprocess.Popen(command, stdin=stdin, stdout=output, stderr=output)
+            process = subprocess.Popen(command, stdin=stdin,
+                                       stdout=response if capture_output else output, stderr=output)
         except OSError as error:
             report(stage, "failed", reason="process_start_failed", elapsed_seconds=0)
             raise DeploymentFailure(f"{stage}: process_start_failed") from error
@@ -84,21 +85,93 @@ def run_stage(stage, command, *, timeout, stdin=None):
             report(stage, "failed", reason=reason, exit_code=code, elapsed_seconds=elapsed)
             raise DeploymentFailure(f"{stage}: {reason} (exit {code})")
         report(stage, "success", elapsed_seconds=elapsed)
+        if capture_output:
+            response.seek(0)
+            data = response.read(16 * 1024**2 + 1)
+            if len(data) > 16 * 1024**2:
+                raise DeploymentFailure(f"{stage}: response_too_large")
+            return data
 
 
-def transfer(ssh, remote, archive, *, upload_timeout, activate_timeout, artifact_url=None):
+def transfer_delta(ssh, remote, bundle, *, timeout):
+    import delta
+
+    release = bundle / "release.tar.gz"
+    report("delta_index", "start")
+    manifest = delta.index_archive(release)
+    request = json.loads((bundle / "request.json").read_text())
+    if manifest["archive_sha256"] != request["archive_sha256"]:
+        raise DeploymentFailure("delta_index: archive_checksum_mismatch")
+    files = [entry for entry in manifest["entries"] if entry["type"] == "file"]
+    hashes = sorted({entry["sha256"] for entry in files})
+    report("delta_index", "success", total_files=len(files), unique_blobs=len(hashes))
+    with tempfile.TemporaryFile() as payload:
+        payload.write(json.dumps({"legacy_app": request["profile"]["legacy_app"], "hashes": hashes}).encode())
+        payload.seek(0)
+        response = run_stage("delta_negotiate", ssh + [f"python3 -u {remote}/delta.py missing"],
+                             stdin=payload, timeout=timeout, capture_output=True)
+    negotiated = json.loads(response)
+    missing = negotiated["missing"]
+    if (not isinstance(missing, list) or any(not isinstance(value, str) for value in missing)
+            or len(set(missing)) != len(missing) or not set(missing) <= set(hashes)
+            or type(negotiated.get("reused")) is not int
+            or negotiated["reused"] != len(hashes) - len(missing)):
+        raise DeploymentFailure("delta_negotiate: invalid_response")
+    with tempfile.TemporaryDirectory(prefix="fastdeploy-delta-") as directory:
+        delta_archive = Path(directory) / "delta.tar.gz"
+        delta.build_delta_archive(release, manifest, missing, delta_archive)
+        with delta_archive.open("rb") as stream:
+            run_stage("delta_upload", ssh + [f"tar -xzf - -C {remote}"], stdin=stream, timeout=timeout)
+        # Assemble in the private incoming directory, before remote.py can switch
+        # current or restart services. Any verification/assembly error can fall back.
+        run_stage("delta_assemble", ssh + [f"python3 -u {remote}/delta.py assemble {remote}"], timeout=timeout)
+        uploaded_bytes = delta_archive.stat().st_size
+        report("delta_upload", "metrics", total_files=len(files), reused_blobs=len(hashes) - len(missing),
+               uploaded_blobs=len(missing), uploaded_bytes=uploaded_bytes,
+               saved_bytes=max(0, release.stat().st_size - uploaded_bytes))
+
+
+def upload_release(ssh, remote, release, *, timeout):
+    with tempfile.TemporaryFile() as payload:
+        with tarfile.open(fileobj=payload, mode="w:gz") as package:
+            package.add(release, arcname="release.tar.gz")
+        payload.seek(0)
+        run_stage("full_upload", ssh + [f"tar -xzf - -C {remote}"], stdin=payload, timeout=timeout)
+
+
+def transfer(ssh, remote, archive, *, upload_timeout, activate_timeout, artifact_url=None, bundle=None):
     try:
         run_stage("ssh_probe", ssh + ["true"], timeout=30)
         with archive.open("rb") as stream:
             run_stage("upload", ssh + [f"umask 077; mkdir -p {remote} && tar -xzf - -C {remote}"],
                       stdin=stream, timeout=upload_timeout)
-        if artifact_url:
+        release = Path(bundle) / "release.tar.gz" if bundle is not None else None
+        use_delta = release is not None and release.is_file() and os.environ.get("FASTDEPLOY_TRANSPORT") != "full"
+        delta_ready = False
+        if use_delta:
+            try:
+                transfer_delta(ssh, remote, Path(bundle), timeout=upload_timeout)
+                delta_ready = True
+            except Exception:
+                # Parser/SSH errors may contain private data. Never echo exceptions.
+                report("delta", "fallback", reason="delta_failed")
+                run_stage("delta_reset", ssh + [f"rm -rf -- {remote}/delta-manifest.json {remote}/blobs {remote}/.delta-release"],
+                          timeout=30)
+        if artifact_url and not delta_ready:
             # The short-lived URL travels over encrypted stdin, never argv or CI output.
             with tempfile.TemporaryFile() as payload:
                 payload.write(json.dumps({"url": artifact_url}).encode())
                 payload.seek(0)
-                run_stage("download_artifact", ssh + [f"python3 -u {remote}/download-artifact.py {remote}"],
-                          stdin=payload, timeout=upload_timeout)
+                try:
+                    run_stage("download_artifact", ssh + [f"python3 -u {remote}/download-artifact.py {remote}"],
+                              stdin=payload, timeout=upload_timeout)
+                except DeploymentFailure:
+                    if release is None or not release.is_file():
+                        raise
+                    report("download_artifact", "fallback", reason="artifact_failed")
+                    upload_release(ssh, remote, release, timeout=upload_timeout)
+        elif use_delta and not delta_ready:
+            upload_release(ssh, remote, release, timeout=upload_timeout)
         run_stage("activate", ssh + [f"python3 -u {remote}/remote.py {remote}"], timeout=activate_timeout)
     finally:
         try:
@@ -171,7 +244,14 @@ def main():
         raise DeploymentFailure("configuration: ssh_credentials_missing")
     upload_timeout = timeout_setting("FASTDEPLOY_UPLOAD_TIMEOUT")
     activate_timeout = timeout_setting("FASTDEPLOY_ACTIVATE_TIMEOUT")
-    url = artifact_url() if os.environ.get("GITHUB_TOKEN") and (bundle / "release.tar.gz").is_file() else None
+    has_release = (bundle / "release.tar.gz").is_file()
+    use_delta = has_release and os.environ.get("FASTDEPLOY_TRANSPORT") != "full"
+    url = None
+    if os.environ.get("GITHUB_TOKEN") and has_release:
+        try:
+            url = artifact_url()
+        except DeploymentFailure:
+            report("artifact_url", "fallback", reason="artifact_url_unavailable")
     with tempfile.TemporaryDirectory(prefix="fastdeploy-ssh-") as directory:
         root = Path(directory)
         (root / "key").write_text(os.environ["SSH_PRIVATE_KEY"] + "\n")
@@ -194,12 +274,14 @@ def main():
             for path in sorted(bundle.iterdir()):
                 if not path.is_file() or path.is_symlink():
                     raise DeploymentFailure("package: invalid_bundle_entry")
-                if not url or path.name != "release.tar.gz":
+                if path.name != "release.tar.gz" or not (url or use_delta):
                     tar.add(path, arcname=path.name)
-            if url:
+            if (url or use_delta) and not (bundle / "download-artifact.py").exists():
                 tar.add(Path(__file__).with_name("deploy-artifact.py"), arcname="download-artifact.py")
-        report("package", "success", bytes=archive.stat().st_size, transport="https_artifact" if url else "ssh_bundle")
-        transfer(ssh, remote, archive, upload_timeout=upload_timeout, activate_timeout=activate_timeout, artifact_url=url)
+        report("package", "success", bytes=archive.stat().st_size,
+               transport="delta" if use_delta else "https_artifact" if url else "ssh_bundle")
+        transfer(ssh, remote, archive, upload_timeout=upload_timeout, activate_timeout=activate_timeout,
+                 artifact_url=url, bundle=bundle)
         report("deploy", "success")
 
 

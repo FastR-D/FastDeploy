@@ -100,6 +100,8 @@ class ConfigurationTests(unittest.TestCase):
                                     env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             request = root / "bundle/request.json"
+            for name in ("delta.py", "download-artifact.py", "profile.json"):
+                self.assertTrue((root / "bundle" / name).is_file())
             self.assertEqual(request.stat().st_mode & 0o777, 0o600)
             self.assertEqual(json.loads(request.read_text())["env"]["FASTRESEARCH_FASTCAS_CLIENT_SECRET"], password)
             catalog = json.loads((root / "bundle/catalog.json").read_text())

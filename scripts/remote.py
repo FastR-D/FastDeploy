@@ -19,6 +19,8 @@ import tempfile
 import time
 import urllib.request
 
+import delta
+
 
 class DeployError(RuntimeError):
     """An operator-facing message containing no application output or secret data."""
@@ -79,15 +81,10 @@ def extract_archive(archive, destination, allowed_roots=None, max_expanded_bytes
         if len(members) > 200000:
             raise ValueError("too many archive entries")
         for member in members:
-            path = PurePosixPath(member.name)
-            if path.is_absolute() or ".." in path.parts or not path.parts:
-                raise ValueError("unsafe archive path")
+            path = delta.safe_path(member.name)
             if path in seen or not (member.isfile() or member.isdir()):
                 raise ValueError("duplicate archive entry or unsupported file type")
             seen.add(path)
-            if any(part in {".git", ".ssh", ".fastdeploy"} or part == ".env"
-                   or part.startswith(".env.") for part in path.parts):
-                raise ValueError("archive contains private configuration")
             if path.parts[0] not in allowed_roots:
                 raise ValueError("file outside application artifact allowlist")
             total += member.size
@@ -458,7 +455,12 @@ class Deployment:
         if request["repository"] != self.profile["repository"]:
             raise ValueError("repository mismatch")
         archive = bundle / "release.tar.gz"
-        if sha256_file(archive) != request["archive_sha256"]:
+        delta_manifest = bundle / "delta-manifest.json"
+        if delta_manifest.exists():
+            manifest = delta.read_manifest(delta_manifest)
+            if manifest["archive_sha256"] != request["archive_sha256"]:
+                raise ValueError("archive checksum mismatch")
+        elif sha256_file(archive) != request["archive_sha256"]:
             raise ValueError("archive checksum mismatch")
         environment = self.runtime_environment()
         for key in self.profile["required_env"]:
@@ -492,7 +494,14 @@ class Deployment:
             # A failed attempt remains available for diagnosis; never overwrite it.
             raise DeployError("release directory exists; use a new workflow run")
         destination.mkdir(mode=0o700)
-        extract_archive(archive, destination, self.profile.get("artifact_roots"), self.profile.get("max_expanded_bytes", 2 * 1024**3))
+        if delta_manifest.exists():
+            delta.ingest_and_assemble(bundle, destination, self.root.parent / ".blobs",
+                expected_sha256=request["archive_sha256"],
+                allowed_roots=self.profile.get("artifact_roots") or delta.DEFAULT_ROOTS,
+                max_expanded_bytes=self.profile.get("max_expanded_bytes", 2 * 1024**3),
+                prepared=bundle / ".delta-release")
+        else:
+            extract_archive(archive, destination, self.profile.get("artifact_roots"), self.profile.get("max_expanded_bytes", 2 * 1024**3))
         if self.profile.get("runtime_links"):
             restore_runtime_links(destination, self.profile["runtime_links"])
         for path in self.profile["required_files"]:
@@ -501,7 +510,7 @@ class Deployment:
         subprocess.run(self.profile["runtime_check"], check=True, timeout=10,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         settings = destination / ".fastdeploy"
-        settings.mkdir(mode=0o700)
+        settings.mkdir(mode=0o700, exist_ok=True)
         shutil.copyfile(bundle / "launch.py", settings / "launch.py")
         runtime_env = environment
         # Expand only trusted profile templates, never user-provided values or Secrets.
@@ -551,6 +560,10 @@ class Deployment:
             raise
         self.record_history("deploy", "succeeded", metadata,
                             (previous["active"] or {}).get("release", previous["current"]), started)
+        try:
+            delta.gc_blobs(self.root.parent / ".blobs")
+        except Exception:
+            pass  # Cache maintenance must never fail a healthy deployment.
         print(f"Deployed {self.app} {name}")
 
     def rollback(self, expected):

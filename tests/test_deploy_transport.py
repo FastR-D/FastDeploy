@@ -13,6 +13,8 @@ import urllib.error
 from unittest.mock import patch
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
 spec = importlib.util.spec_from_file_location("deploy_transport", Path(__file__).resolve().parents[1] / "scripts" / "transport.py")
 transport = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(transport)
@@ -156,6 +158,157 @@ class TransportDiagnosticsTests(unittest.TestCase):
                     transfer.assert_called_once()
         for private in ("private-host", "private-key", "private-token", "private-signature"):
             self.assertNotIn(private, output.getvalue())
+
+
+class DeltaTransportTests(unittest.TestCase):
+    def setUp(self):
+        import test_deploy
+        test_deploy.TransactionTests.setUp(self)
+        (self.bundle / "request.json").write_text(json.dumps(self.request))
+        self.bootstrap = self.home / "bootstrap.tar.gz"
+        self.bootstrap.write_bytes(b"mock bootstrap")
+        self.output = io.StringIO()
+
+    def deployment(self, request=None, checker=None):
+        import test_deploy
+        return test_deploy.TransactionTests.deployment(self, request, checker)
+
+    def transfer(self, **kwargs):
+        with contextlib.redirect_stdout(self.output):
+            transport.transfer(["ssh"], "safe-path", self.bootstrap,
+                bundle=self.bundle, upload_timeout=600, activate_timeout=900, **kwargs)
+
+    def test_delta_negotiation_failure_falls_back_to_private_https(self):
+        calls = []
+        url = "https://example.blob.core.windows.net/file?sig=private-signature"
+        def run(stage, command, **kwargs):
+            calls.append(stage)
+            if stage == "delta_negotiate":
+                self.assertEqual(json.load(kwargs["stdin"])["legacy_app"], "research")
+                raise transport.DeploymentFailure("private-host private-key")
+            if stage == "download_artifact":
+                self.assertEqual(json.load(kwargs["stdin"]), {"url": url})
+            self.assertNotIn("private-signature", str(command))
+        with patch.object(transport, "run_stage", side_effect=run):
+            self.transfer(artifact_url=url)
+        self.assertEqual(calls, ["ssh_probe", "upload", "delta_negotiate", "delta_reset", "download_artifact", "activate", "cleanup"])
+        self.assertIn("stage=delta event=fallback", self.output.getvalue())
+        for secret in ("private-host", "private-key", "private-signature"):
+            self.assertNotIn(secret, self.output.getvalue())
+
+    def test_upload_and_assembly_errors_fall_back_before_activation(self):
+        for failed_stage in ("delta_upload", "delta_assemble"):
+            calls = []
+            def run(stage, command, **kwargs):
+                calls.append(stage)
+                if stage == "delta_negotiate":
+                    hashes = json.load(kwargs["stdin"])["hashes"]
+                    return json.dumps({"missing": hashes, "reused": 0}).encode()
+                if stage == failed_stage:
+                    raise transport.DeploymentFailure("private error")
+                if stage == "full_upload":
+                    with tarfile.open(fileobj=kwargs["stdin"], mode="r:gz") as archive:
+                        self.assertEqual(archive.getnames(), ["release.tar.gz"])
+                        self.assertEqual(archive.extractfile("release.tar.gz").read(), (self.bundle / "release.tar.gz").read_bytes())
+            with self.subTest(stage=failed_stage), patch.object(transport, "run_stage", side_effect=run):
+                self.transfer()
+            self.assertEqual(calls[-4:], ["delta_reset", "full_upload", "activate", "cleanup"])
+
+    def test_invalid_negotiation_responses_fall_back(self):
+        for response in (b"private raw SSH banner", b'{"missing":["../escape"],"reused":0}',
+                         b'{"missing":[],"reused":900}', b'{"missing":[],"reused":true}'):
+            def run(stage, *_args, **_kwargs):
+                if stage == "delta_negotiate":
+                    return response
+            with self.subTest(response=response), patch.object(transport, "run_stage", side_effect=run) as stages:
+                self.transfer()
+                self.assertIn("full_upload", [call.args[0] for call in stages.call_args_list])
+            self.assertNotIn(response.decode(), self.output.getvalue())
+
+    def test_https_failure_after_delta_failure_uses_full_ssh(self):
+        def run(stage, *_args, **_kwargs):
+            if stage in {"delta_negotiate", "download_artifact"}:
+                raise transport.DeploymentFailure("failed")
+        with patch.object(transport, "run_stage", side_effect=run) as stages:
+            self.transfer(artifact_url="https://example.blob.core.windows.net/file")
+        self.assertEqual([call.args[0] for call in stages.call_args_list][-4:],
+                         ["download_artifact", "full_upload", "activate", "cleanup"])
+
+    def test_failed_delta_reset_cannot_activate_partial_delta(self):
+        def run(stage, *_args, **_kwargs):
+            if stage in {"delta_negotiate", "delta_reset"}:
+                raise transport.DeploymentFailure(stage + ": failed")
+        with patch.object(transport, "run_stage", side_effect=run) as stages:
+            with self.assertRaises(transport.DeploymentFailure):
+                self.transfer()
+        self.assertNotIn("activate", [call.args[0] for call in stages.call_args_list])
+        self.assertEqual(stages.call_args_list[-1].args[0], "cleanup")
+
+    def test_full_escape_hatch_skips_delta(self):
+        with patch.dict(os.environ, {"FASTDEPLOY_TRANSPORT": "full"}), patch.object(transport, "run_stage") as stages:
+            self.transfer(artifact_url="https://example.blob.core.windows.net/file")
+        self.assertEqual([call.args[0] for call in stages.call_args_list],
+                         ["ssh_probe", "upload", "download_artifact", "activate", "cleanup"])
+
+    def test_activation_failure_does_not_retry_or_fallback(self):
+        def run(stage, *_args, **kwargs):
+            if stage == "delta_negotiate":
+                hashes = json.load(kwargs["stdin"])["hashes"]
+                return json.dumps({"missing": hashes, "reused": 0}).encode()
+            if stage == "activate":
+                raise transport.DeploymentFailure("activate: failed")
+        with patch.object(transport, "run_stage", side_effect=run) as stages:
+            with self.assertRaises(transport.DeploymentFailure):
+                self.transfer()
+        self.assertEqual([call.args[0] for call in stages.call_args_list],
+                         ["ssh_probe", "upload", "delta_negotiate", "delta_upload", "delta_assemble", "activate", "cleanup"])
+        self.assertNotIn("fallback", self.output.getvalue())
+
+    def test_captured_json_stdout_is_separate_from_private_stderr(self):
+        with contextlib.redirect_stdout(self.output):
+            result = transport.run_stage("delta_negotiate", [sys.executable, "-c",
+                'import sys, json; print("private-key", file=sys.stderr); print(json.dumps({"missing":[],"reused":0}))'],
+                timeout=10, capture_output=True)
+        self.assertEqual(json.loads(result), {"missing": [], "reused": 0})
+        self.assertNotIn("private-key", self.output.getvalue())
+
+    def test_real_local_transport_cold_changed_and_zero_change(self):
+        import test_delta
+        import shlex
+        scripts = Path(__file__).resolve().parents[1] / "scripts"
+        for name in ("delta.py", "launch.py", "remote.py", "publication.py"):
+            (self.bundle / name).write_bytes((scripts / name).read_bytes())
+        files = {f"server/asset-{index}": (os.urandom(2048), 0o644) for index in range(100)}
+        files["server/index.mjs"] = (b"// built artifact", 0o755)
+        incoming = self.home / "incoming"
+        real_run = transport.run_stage
+        def run(stage, command, **kwargs):
+            if stage == "activate":
+                self.deployment().deploy(incoming)
+            else:
+                return real_run(stage, command, **kwargs)
+        for iteration in range(3):
+            if iteration == 1:
+                files["server/asset-0"] = (os.urandom(2048), 0o644)
+            manifest = test_delta.make_archive(self.bundle / "release.tar.gz", files)
+            self.request["archive_sha256"] = manifest["archive_sha256"]
+            self.request["run_id"] += 1
+            (self.bundle / "request.json").write_text(json.dumps(self.request))
+            with tarfile.open(self.bootstrap, "w:gz") as archive:
+                for path in self.bundle.iterdir():
+                    if path.name != "release.tar.gz":
+                        archive.add(path, arcname=path.name)
+            output = io.StringIO()
+            with patch.dict(os.environ, {"HOME": str(self.home), "FASTDEPLOY_TRANSPORT": "delta"}), contextlib.redirect_stdout(output):
+                with patch.object(transport, "run_stage", side_effect=run):
+                    transport.transfer(["sh", "-c"], shlex.quote(str(incoming)), self.bootstrap,
+                        bundle=self.bundle, upload_timeout=30, activate_timeout=30)
+            self.assertNotIn("fallback", output.getvalue())
+            self.assertIn(f"uploaded_blobs={[101, 1, 0][iteration]}", output.getvalue())
+            self.assertIn(f"reused_blobs={[0, 100, 101][iteration]}", output.getvalue())
+            self.assertEqual((self.dep.current / "server/asset-0").read_bytes(), files["server/asset-0"][0])
+            self.assertEqual((self.dep.current / "server/index.mjs").stat().st_mode & 0o777, 0o755)
+            self.assertFalse(incoming.exists())
 
 
 if __name__ == "__main__":

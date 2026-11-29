@@ -24,8 +24,10 @@ def main():
         raise ValueError("caller repository does not match app")
     bundle = Path(os.environ["BUNDLE_DIR"])
     bundle.mkdir(mode=0o700)
-    for name in ["remote.py", "launch.py", "publication.py"]:
+    for name in ["remote.py", "launch.py", "publication.py", "delta.py"]:
         shutil.copyfile(source / "scripts" / name, bundle / name)
+    shutil.copyfile(source / "scripts/deploy-artifact.py", bundle / "download-artifact.py")
+    (bundle / "profile.json").write_text(json.dumps(profile))
     (bundle / "catalog.json").write_text(json.dumps(public_catalog(profiles)))
     if operation == "rollback":
         expected = os.environ["EXPECTED_RELEASE"]

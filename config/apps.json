@@ -652,7 +652,8 @@
       "/home/dev/.local/share/fastdeploy/runtime/bun-1.4.5/bun",
       "-e",
       "if(Bun.version !== \"1.4.5\") process.exit(1)"
-    ]
+    ],
+    "health_attempts": 210
   },
   "agenthost": {
     "repository": "FastR-D/AgentHost",

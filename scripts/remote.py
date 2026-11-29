@@ -197,7 +197,10 @@ class Deployment:
 
     def ready(self, verify_services=True):
         if self.profile.get("health_url"):
-            self.check_health(self.profile["health_url"])
+            if "health_attempts" in self.profile:
+                self.check_health(self.profile["health_url"], attempts=self.profile["health_attempts"])
+            else:
+                self.check_health(self.profile["health_url"])
             if verify_services and self.services:
                 for service in self.services:
                     self.controller.run("is-active", service["unit"])

@@ -25,6 +25,11 @@ class ArtifactDownloadTests(unittest.TestCase):
         data.seek(0)
         return data, expected
 
+    def test_large_download_allowance_is_limited_to_ppt(self):
+        self.assertEqual(artifact.archive_limit({"repository": "FastR-D/FastPPT"}), 2 * 1024**3)
+        self.assertEqual(artifact.archive_limit({"repository": "FastR-D/FastFigure"}), 512 * 1024**2)
+        self.assertEqual(artifact.archive_limit({}), 512 * 1024**2)
+
     def test_downloaded_artifact_matches_the_original_ci_archive(self):
         archive, expected = self.archive()
         with tempfile.TemporaryDirectory() as directory:

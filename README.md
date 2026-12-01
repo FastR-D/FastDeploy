@@ -219,11 +219,13 @@ PPT 打包保留 pnpm 版本图：归档本身仍禁止符号链接，依赖关�
 
 ## 云端 Harness 与 AgentHost
 
-`fastharness` 和 `agenthost` 使用独立云端主机上的 dev 用户服务。Runtime 仅监听 4781，AgentHost 仅监听 8080，由 HTTPS 网关公开 AgentHost。两个服务部署在固定提交的 FastDeploy profile 下，标签部署只使用同一次 CI 的产物，不在生产重编译。
+`fastharness` 和 `agenthost` 使用 `ssh fastrd-agenthost` 对应主机上的 dev 用户服务。Runtime 监听 `127.0.0.1:4781`，AgentHost 监听 `127.0.0.1:8081`。两个仓库的 `AGENTHOST_DEPLOY_SSH_*` Secrets 分别配置部署密钥，预先验证服务器 host key。标签部署使用同一次 CI 构建的产物，手动回滚使用 FastResearch 部署记录中的当前 release ID。
 
 Harness 发布包包括 Bun 运行文件及 CI 构建、通过隔离测试的 Docker 镜像；激活前导入该镜像，运行配置使用其不可变 image ID。云端总并发固定为 1，持久数据目录应挂载在独立限容文件系统上。预装 Bun 1.4.5、Docker，并为 dev 启用 user systemd；管理 token 和 profile 密钥使用私密配置，不进入产物和日志。
 
-云端域名使用 `config/nginx/agenthost.conf`：仅接管 `agenthost.fastrd.io`，保留其他产品的默认反向代理。先确认 `127.0.0.1:8080/healthz` 正常，再安装配置、执行 `nginx -t` 并 reload。AgentHost 的健康响应是纯文本，profile 使用 `#http200`；Runtime 的健康检查返回 JSON，并验证固定 Docker 镜像可用。首次镜像导入允许较长就绪窗口，失败仍自动回滚。
+`fastrd-proxy` 的 Nginx 使用 `config/nginx/agenthost.conf` 为 `agenthost.fastrd.io` 终止 TLS。`config/systemd/fastdeploy-agenthost-tunnel.service` 在代理主机转发本机 18081 和 18090。独立 SSH 账号 `fastdeploy-edge` 的授权公钥仅允许这两个目的端口。确认目标主机与隧道的健康检查后，安装 Nginx 配置，执行 `nginx -t` 并 reload。AgentHost 的纯文本健康响应使用 `#http200`，Runtime 的 JSON 健康检查验证固定 Docker 镜像可用。首次镜像导入允许较长就绪窗口。
+
+目标主机安装 `scripts/agenthost_status.py` 至 `/usr/local/lib/fastdeploy/`，启用 `config/systemd/fastdeploy-agenthost-status.service`。它从本机活跃发布文件和 `fastdeploy-history.jsonl` 读取两个云端项目的记录。HTTPS 网关只转发固定的状态和健康路径，返回版本、提交、运行编号、时间和结果。FastResearch 合并这些记录与本机记录。
 
 生产前置条件：dev 用户及 user systemd linger、Docker 访问权限、Bun 1.4.5；`.local` 与 `.local/state/fastdeploy` 必须归 dev 所有。Runtime 共享目录放在有容量上限的独立文件系统中；当前首发配置总并发为 1。初始 profile 文件为 `/home/dev/fastharness-shared/profiles.json`，只用于创建缺失配置，后续在 AgentHost 管理台修改；不要用重启覆盖已有版本。模型凭据只在管理台填写，不写入仓库或产物。
 

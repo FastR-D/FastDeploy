@@ -4,6 +4,9 @@
 }
 
 (agenthost) {
+	@assets path /assets/*
+	encode @assets zstd gzip
+
 	@health path /healthz /_fastdeploy/health/fastharness
 	header @health Access-Control-Allow-Origin "*"
 

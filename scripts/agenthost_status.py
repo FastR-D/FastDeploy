@@ -10,6 +10,10 @@ import urllib.request
 APPS = {"agenthost": "agenthost", "fastharness": "harness"}
 RELEASE_FIELDS = ("tag", "sha", "run_id", "release", "deployed_at")
 EVENT_FIELDS = (*RELEASE_FIELDS, "timestamp", "app", "operation", "status", "duration_ms")
+HEALTH = {
+    "/healthz": ("http://127.0.0.1:8081/healthz", False),
+    "/_fastdeploy/health/fastharness": ("http://127.0.0.1:4781/healthz", True),
+}
 
 
 def selected(record, fields):
@@ -51,10 +55,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, snapshot(self.server.release_root))
             except (OSError, ValueError, AttributeError):
                 self.reply(503, {"ok": False})
-        elif self.path == "/_fastdeploy/health/fastharness":
+        elif self.path in HEALTH:
+            endpoint, json_required = HEALTH[self.path]
             try:
-                with urllib.request.urlopen("http://127.0.0.1:4781/healthz", timeout=1) as response:
-                    healthy = response.status == 200 and json.loads(response.read(8192)).get("ok") is True
+                with urllib.request.urlopen(endpoint, timeout=1) as response:
+                    healthy = response.status == 200 and (
+                        not json_required or json.loads(response.read(8192)).get("ok") is True
+                    )
             except (OSError, ValueError, AttributeError):
                 healthy = False
             self.reply(200 if healthy else 503, {"ok": healthy})

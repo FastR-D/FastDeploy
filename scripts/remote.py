@@ -593,6 +593,8 @@ class Deployment:
             raise DeployError("active release changed; refusing rollback")
         previous_file = self.releases / active["release"] / ".fastdeploy/previous.json"
         previous = json.loads(previous_file.read_text())
+        if self.app in {"agenthost", "fastharness"} and not previous.get("active"):
+            raise DeployError("no previous FastDeploy release on this host")
         if key := self.profile.get("postgres_env"):
             previous_link = previous.get("current")
             if not previous_link:

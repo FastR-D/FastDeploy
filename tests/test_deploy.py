@@ -432,6 +432,14 @@ class TransactionTests(unittest.TestCase):
         self.dep.preflight()
         self.assertEqual(self.controller.restarts, 0)
 
+    def test_cloud_rollback_requires_an_installed_previous_release(self):
+        self.dep.deploy(self.bundle)
+        active = json.loads(self.dep.active.read_text())["release"]
+        self.dep.app = "agenthost"
+        with self.assertRaisesRegex(RuntimeError, "no previous FastDeploy release"):
+            self.dep.rollback(active)
+        self.assertEqual(json.loads(self.dep.active.read_text())["release"], active)
+
     def test_launcher_preserves_secret_and_drops_stale_systemd_env(self):
         self.dep.deploy(self.bundle)
         release = self.dep.current.resolve()

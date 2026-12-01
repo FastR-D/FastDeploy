@@ -673,7 +673,7 @@
         ]
       }
     ],
-    "health_url": "http://127.0.0.1:8080/healthz#http200",
+    "health_url": "http://127.0.0.1:8081/healthz#http200",
     "artifact_roots": [
       "bin",
       "tasks"
@@ -692,7 +692,7 @@
       "AGENTHOST_HARNESS_TOKEN"
     ],
     "fixed_env": {
-      "AGENTHOST_ADDR": "127.0.0.1:8080",
+      "AGENTHOST_ADDR": "127.0.0.1:8081",
       "AGENTHOST_DATA": "/home/dev/agenthost-shared/data",
       "AGENTHOST_WORKSPACE": "/home/dev/agenthost-shared/workspace",
       "AGENTHOST_LOCAL_NODE": "off",

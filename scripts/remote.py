@@ -210,6 +210,7 @@ class Deployment:
         self.check_health = check_health
         self.watermark = self.root / "fastdeploy-run-watermark"
         self.services = self.profile.get("services")
+        self.history_recorded = False
 
     def write_catalog(self):
         # prepare.py ships only public fields beside this standalone script.
@@ -242,6 +243,7 @@ class Deployment:
             stream.write((json.dumps(record, ensure_ascii=False) + "\n").encode())
             stream.flush()
             os.fsync(stream.fileno())
+        self.history_recorded = True
 
     def ready(self, verify_services=True):
         if self.profile.get("health_url"):
@@ -629,14 +631,24 @@ def main():
         raise DeployError("deployment interrupted")
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
+    operation = request.get("operation", "deploy")
+    started = time.monotonic()
     try:
         with deployment.lock():
             deployment.preflight()
             deployment.recover()
-            if request.get("operation") == "rollback":
+            if operation == "rollback":
                 deployment.rollback(request["expected_release"])
             else:
                 deployment.deploy(bundle)
+    except Exception:
+        if not deployment.history_recorded:
+            try:
+                deployment.record_history(operation, "failed", request, "", started,
+                                          "Deployment did not complete")
+            except OSError:
+                pass  # Preserve the actual activation/preflight error.
+        raise
     finally:
         shutil.rmtree(bundle)
 

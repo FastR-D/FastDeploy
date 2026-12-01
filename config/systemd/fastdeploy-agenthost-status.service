@@ -1,0 +1,16 @@
+[Unit]
+Description=Read-only FastDeploy status for AgentHost and FastHarness
+After=network.target
+
+[Service]
+User=dev
+Group=dev
+ExecStart=/usr/bin/python3 /usr/local/lib/fastdeploy/agenthost_status.py
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

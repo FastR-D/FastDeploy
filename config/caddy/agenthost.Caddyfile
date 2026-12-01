@@ -1,0 +1,31 @@
+{
+	# Use the IP certificate for clients that connect without SNI.
+	default_sni 8.219.191.172
+}
+
+(agenthost) {
+	@health path /healthz /_fastdeploy/health/fastharness
+	header @health Access-Control-Allow-Origin "*"
+
+	@status path /healthz /_fastdeploy/health/fastharness /_fastdeploy/status
+	handle @status {
+		reverse_proxy 127.0.0.1:8090
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8081
+	}
+}
+
+labs.fastrd.io {
+	import agenthost
+}
+
+8.219.191.172 {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+		issuer internal
+	}
+	import agenthost
+}

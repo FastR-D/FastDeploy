@@ -184,7 +184,7 @@ FastFigure 的生产进程使用 Go 二进制，数据存入 PostgreSQL；图形
 | FastResearch | https://fastrd.io/ （research 子域名跳转到主站） |
 | FastInsight | https://insight.fastrd.io/ （飞书机器人说明页） |
 
-`labs.fastrd.io` 保留原 AgentHost。Figure 和 FastLabs 预览登录使用 FastResearch 管理员凭据，网关不会把 Basic 凭据传给应用。Read/Write/News 的 CAS 回调改为各自域名，使用 `scripts/register_subdomain_redirects.sql` 在备份后追加白名单；旧回调及客户端凭证均保留。服务器部署使用 `v*-deploy.*` 标签，CAS/UI 包发布及 Read 桌面端/Docker 发布排除此类标签。
+`labs.fastrd.io` 是 `agenthost.fastrd.io` 的另一个入口，共用同一 AgentHost 进程和数据。Figure 和 FastLabs 预览登录使用 FastResearch 管理员凭据，网关不会把 Basic 凭据传给应用。Read/Write/News 的 CAS 回调改为各自域名，使用 `scripts/register_subdomain_redirects.sql` 在备份后追加白名单；旧回调及客户端凭证均保留。服务器部署使用 `v*-deploy.*` 标签，CAS/UI 包发布及 Read 桌面端/Docker 发布排除此类标签。
 
 FastUI 文档仅部署到 GitHub Pages，不在应用配置、服务器打包器或 SSH Secrets 仓库名单中。`ui.fastrd.io` 仅跳转到 Pages；服务器不再运行 FastUI 服务。
 
@@ -229,4 +229,4 @@ Harness 发布包包括 Bun 运行文件及 CI 构建、通过隔离测试的 Do
 
 生产前置条件：dev 用户及 user systemd linger、Docker 访问权限、Bun 1.4.5；`.local` 与 `.local/state/fastdeploy` 必须归 dev 所有。Runtime 共享目录放在有容量上限的独立文件系统中；当前首发配置总并发为 1。初始 profile 文件为 `/home/dev/fastharness-shared/profiles.json`，只用于创建缺失配置，后续在 AgentHost 管理台修改；不要用重启覆盖已有版本。模型凭据只在管理台填写，不写入仓库或产物。
 
-AgentHost 首发管理员令牌保存于服务器 `/home/dev/agenthost-shared/admin-token`（dev 所有、0600），通过运维 SSH 读取后登录管理台。该令牌不能作为产品用户执行任务；产品仍要求各用户的 FastCAS access token。旧 `labs.fastrd.io` 服务不属于此次云端网关切换范围。
+AgentHost 首发管理员令牌保存于服务器 `/home/dev/agenthost-shared/admin-token`（dev 所有、0600），通过运维 SSH 读取后登录管理台。`labs.fastrd.io` 使用 `config/caddy/agenthost.Caddyfile`，与 `agenthost.fastrd.io` 共用 8081 的 AgentHost 服务。现有控制台和节点密钥通过 `AGENTHOST_RUNTIME_SECRETS` 保留，两个域名各自使用注册到 FastCAS 的回调。

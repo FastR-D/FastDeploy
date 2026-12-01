@@ -223,10 +223,10 @@ PPT 打包保留 pnpm 版本图：归档本身仍禁止符号链接，依赖关�
 
 Harness 发布包包括 Bun 运行文件及 CI 构建、通过隔离测试的 Docker 镜像；激活前导入该镜像，运行配置使用其不可变 image ID。云端总并发固定为 1，持久数据目录应挂载在独立限容文件系统上。预装 Bun 1.4.5、Docker，并为 dev 启用 user systemd；管理 token 和 profile 密钥使用私密配置，不进入产物和日志。
 
-`fastrd-proxy` 的 Nginx 使用 `config/nginx/agenthost.conf` 为 `agenthost.fastrd.io` 终止 TLS。`config/systemd/fastdeploy-agenthost-tunnel.service` 在代理主机转发本机 18081 和 18090。独立 SSH 账号 `fastdeploy-edge` 的授权公钥仅允许这两个目的端口。确认目标主机与隧道的健康检查后，安装 Nginx 配置，执行 `nginx -t` 并 reload。AgentHost 的纯文本健康响应使用 `#http200`，Runtime 的 JSON 健康检查验证固定 Docker 镜像可用。首次镜像导入允许较长就绪窗口。
+`fastrd-proxy` 的 Nginx 使用 `config/nginx/agenthost.conf` 为 `agenthost.fastrd.io` 终止 TLS。`config/systemd/fastdeploy-agenthost-tunnel.service` 在代理主机转发本机 18081 和 18090，并从 `/etc/fastdeploy/agenthost-upstream.env` 读取 `AGENTHOST_SSH_HOST`。独立 SSH 账号 `fastdeploy-edge` 的授权公钥仅允许这两个目的端口。确认目标主机与隧道的健康检查后，安装 Nginx 配置，执行 `nginx -t` 并 reload。AgentHost 的纯文本健康响应使用 `#http200`，Runtime 的 JSON 健康检查验证固定 Docker 镜像可用。首次镜像导入允许较长就绪窗口。
 
 目标主机安装 `scripts/agenthost_status.py` 至 `/usr/local/lib/fastdeploy/`，启用 `config/systemd/fastdeploy-agenthost-status.service`。它从本机活跃发布文件和 `fastdeploy-history.jsonl` 读取两个云端项目的记录。HTTPS 网关只转发固定的状态和健康路径，返回版本、提交、运行编号、时间和结果。FastResearch 合并这些记录与本机记录。
 
 生产前置条件：dev 用户及 user systemd linger、Docker 访问权限、Bun 1.4.5；`.local` 与 `.local/state/fastdeploy` 必须归 dev 所有。Runtime 共享目录放在有容量上限的独立文件系统中；当前首发配置总并发为 1。初始 profile 文件为 `/home/dev/fastharness-shared/profiles.json`，只用于创建缺失配置，后续在 AgentHost 管理台修改；不要用重启覆盖已有版本。模型凭据只在管理台填写，不写入仓库或产物。
 
-AgentHost 首发管理员令牌保存于服务器 `/home/dev/agenthost-shared/admin-token`（dev 所有、0600），通过运维 SSH 读取后登录管理台。`labs.fastrd.io` 使用 `config/caddy/agenthost.Caddyfile`，与 `agenthost.fastrd.io` 共用 8081 的 AgentHost 服务。现有控制台和节点密钥通过 `AGENTHOST_RUNTIME_SECRETS` 保留，两个域名各自使用注册到 FastCAS 的回调。
+AgentHost 首发管理员令牌保存于服务器 `/home/dev/agenthost-shared/admin-token`（dev 所有、0600），通过运维 SSH 读取后登录管理台。`labs.fastrd.io` 使用 `config/caddy/agenthost.Caddyfile`，与 `agenthost.fastrd.io` 共用 8081 的 AgentHost 服务。安装 `config/systemd/caddy-agenthost.conf` 到 `/etc/systemd/system/caddy.service.d/agenthost.conf`，由 `/etc/fastdeploy/agenthost-edge.env` 提供 `AGENTHOST_EDGE_IP`。两个环境文件均由 root 持有，权限为 0600。现有控制台和节点密钥通过 `AGENTHOST_RUNTIME_SECRETS` 保留，两个域名各自使用注册到 FastCAS 的回调。

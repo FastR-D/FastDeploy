@@ -4,7 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/ssh -NT -i /etc/fastdeploy/agenthost-edge-key -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/fastdeploy/agenthost-known-hosts -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:18081:127.0.0.1:8081 -L 127.0.0.1:18090:127.0.0.1:8090 fastdeploy-edge@8.219.191.172
+EnvironmentFile=/etc/fastdeploy/agenthost-upstream.env
+ExecStart=/usr/bin/ssh -NT -i /etc/fastdeploy/agenthost-edge-key -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/fastdeploy/agenthost-known-hosts -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:18081:127.0.0.1:8081 -L 127.0.0.1:18090:127.0.0.1:8090 -l fastdeploy-edge ${AGENTHOST_SSH_HOST}
 Restart=always
 RestartSec=3s
 NoNewPrivileges=true

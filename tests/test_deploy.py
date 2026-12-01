@@ -3,9 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 import hashlib
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -37,6 +39,17 @@ def archive_at(path, entries):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_agenthost_deployment_addresses_come_from_private_files(self):
+        caddy = (ROOT / "config/caddy/agenthost.Caddyfile").read_text()
+        caddy_service = (ROOT / "config/systemd/caddy-agenthost.conf").read_text()
+        tunnel = (ROOT / "config/systemd/fastdeploy-agenthost-tunnel.service").read_text()
+        self.assertIn("default_sni {$AGENTHOST_EDGE_IP}", caddy)
+        self.assertIn("EnvironmentFile=/etc/fastdeploy/agenthost-edge.env", caddy_service)
+        self.assertIn("EnvironmentFile=/etc/fastdeploy/agenthost-upstream.env", tunnel)
+        self.assertIn("-l fastdeploy-edge ${AGENTHOST_SSH_HOST}", tunnel)
+        for address in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", caddy + tunnel):
+            self.assertFalse(ipaddress.ip_address(address).is_global)
+
     def test_fastresearch_status_paths_use_release_env(self):
         profile = json.loads((ROOT / "config/apps.json").read_text())["fastresearch"]
         expected = {

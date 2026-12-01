@@ -1,6 +1,6 @@
 {
 	# Use the IP certificate for clients that connect without SNI.
-	default_sni 8.219.191.172
+	default_sni {$AGENTHOST_EDGE_IP}
 }
 
 (agenthost) {
@@ -23,7 +23,7 @@ labs.fastrd.io {
 	import agenthost
 }
 
-8.219.191.172 {
+{$AGENTHOST_EDGE_IP} {
 	tls {
 		issuer acme {
 			profile shortlived
